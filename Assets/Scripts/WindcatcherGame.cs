@@ -1,3 +1,4 @@
+using Pose = Windcatcher.CliffSequence.Pose;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -12,15 +13,24 @@ namespace Windcatcher {
         float landingTime,releaseAnimation;
         float worldScale=2;
         float cinematicZoom;
+        float ViewWidth => cutscene==3?Mathf.Lerp(335,Mathf.Max(1020,CliffLanding.x-CliffEdge.x+430),CliffSequence.Overview(cutTime)):Mathf.Lerp(StageLayout.ViewWidth,360,cinematicZoom);
         public List<Stage> stages;
         public PlayerMotor player=new PlayerMotor();
         enum ScreenMode { Title, Play, Pause, Select, Ending }
         ScreenMode mode=ScreenMode.Title;
         int index,unlocked=1,deaths,cutscene;
-        float clock,cutTime,transition,deathFade,shake,flash,lastLeft=-9,lastRight=-9,toastTime;
+        float clock,cutTime,transition,deathFade,shake,flash,toastTime;
         bool bottleFound,bottleSceneSeen,captureSceneSeen,muted,qa,qaFreeze;
         Vector2 cameraPosition,oldCamera,oldPlayer;
-        Stage oldStage;
+        Stage oldStage, chapterOne, chapterTwo, chapterThree;
+        float[] sectionX;
+        float clearingX;
+        bool respawning;
+        Vector2 CliffEdge => new Vector2(sectionX[7]+stages[7].platforms[stages[7].platforms.Count-2].xMax,40);
+        WindArea CliffWind => chapterTwo.winds.Find(w=>w.rect.Contains(CliffEdge+new Vector2(-8,8)));
+        Rect LandingPlatform => stages[7].platforms[stages[7].platforms.Count-1];
+        Vector2 CliffLanding => new Vector2(sectionX[7]+LandingPlatform.xMin+32,LandingPlatform.yMax);
+        Vector2 ClearingPickup => StoryWorld.Pickup(clearing)+Vector2.right*(storyRoom==0?clearingX:0);
         Stage prologue,clearing;
         int storyRoom;
         float accumulator;
@@ -30,19 +40,26 @@ namespace Windcatcher {
         Dictionary<string,AudioClip> sounds=new Dictionary<string,AudioClip>();
         List<Mote> motes=new List<Mote>();
         struct Mote {public Vector2 p,v;public float life,max;public Color color;}
-        Stage Current {get{return storyRoom==1?prologue:storyRoom==2?clearing:stages[index];}}
+        Stage Current {get{return storyRoom==1?prologue:storyRoom==2?clearing:index<6?chapterOne:index<Campaign.ChapterThree?chapterTwo:chapterThree;}}
         static Color Col(string hex,float alpha=1){Color c;ColorUtility.TryParseHtmlString("#"+hex,out c);c.a=alpha;return c;}
         void Awake(){
             Application.targetFrameRate=60;QualitySettings.vSyncCount=1;
             PixelArt.Init();MeadowArt.Init();HillArt.Init();ChildArt.Init();CinematicArt.Init();font=Resources.Load<Font>("Korean");
             var authored=FindObjectOfType<WorldAuthoring>();stages=authored!=null?authored.Read():WorldData.Create();if(authored!=null)authored.HidePreviews();
             prologue=authored!=null?authored.ReadStory(1):StoryWorld.Prologue();clearing=authored!=null?authored.ReadStory(2):StoryWorld.Clearing();
+            sectionX=new float[stages.Count];
+            var first=new List<Stage>{prologue};first.AddRange(stages.GetRange(0,6));first.Add(clearing);
+            var firstX=new float[first.Count];
+            chapterOne=Campaign.Join(first,0,first.Count,firstX);
+            for(int i=0;i<6;i++)sectionX[i]=firstX[i+1];
+            clearingX=firstX[first.Count-1];
+            chapterTwo=Campaign.Join(stages,6,Campaign.ChapterThree,sectionX);
+            chapterThree=Campaign.Join(stages,Campaign.ChapterThree,stages.Count,sectionX);
             var config=Resources.Load<TextAsset>("MovementTuning");if(config!=null)tuning=JsonUtility.FromJson<Tuning>(config.text);
-            if(!PlayerPrefs.HasKey("lastStage_v3")&&PlayerPrefs.HasKey("lastStage")){int old=PlayerPrefs.GetInt("lastStage",0);PlayerPrefs.SetInt("lastStage_v3",old>=8?old-2:Mathf.Min(old,5));int u=PlayerPrefs.GetInt("unlocked",1);PlayerPrefs.SetInt("unlocked_v3",u>=9?u-2:Mathf.Min(u,6));}
-            unlocked=Mathf.Clamp(PlayerPrefs.GetInt("unlocked_v3",1),1,stages.Count);
+            unlocked=Mathf.Clamp(PlayerPrefs.GetInt("unlocked_campaign",1),1,stages.Count);
             music=gameObject.AddComponent<AudioSource>();music.clip=Resources.Load<AudioClip>("Windmill");music.loop=true;music.volume=PlayerPrefs.GetFloat("music",.45f);music.Play();
             sfx=gameObject.AddComponent<AudioSource>();sfx.volume=.35f;
-            MakeSound("jump",320,650,.12f);MakeSound("dash",220,100,.16f);MakeSound("inhale",130,700,.18f);
+            MakeSound("jump",320,650,.12f);MakeSound("inhale",130,700,.18f);
             MakeSound("capture",780,470,.11f);MakeSound("charge",150,360,.22f);MakeSound("release",90,40,.25f);MakeSound("death",220,70,.28f);MakeSound("laugh",180,95,.16f);MakeSound("fall",95,45,.12f);
             player.Reset(Current,false);cameraPosition=Vector2.zero;
             bool qaV7=Array.IndexOf(Environment.GetCommandLineArgs(),"-qaV7")>=0||Array.IndexOf(Environment.GetCommandLineArgs(),"-qaV7Still")>=0;
@@ -53,7 +70,7 @@ namespace Windcatcher {
             bool qaV4=Array.IndexOf(Environment.GetCommandLineArgs(),"-qaV4")>=0;qa=qaV5||qaV4||Array.IndexOf(Environment.GetCommandLineArgs(),"-qaCapture")>=0;if(qaV5)StartCoroutine(CaptureV5QA());else if(qaV4)StartCoroutine(CaptureV4QA());else if(qa)StartCoroutine(CaptureQA());
 #if UNITY_EDITOR
             if(editorStoryRoom>0){LoadStoryRoom(editorStoryRoom);StartCutscene(editorStoryRoom==1?1:2);}
-            else if(editorStartStage>=0){bottleSceneSeen=editorStartStage>5;captureSceneSeen=editorStartStage>6;LoadStage(editorStartStage);}
+            else if(editorStartStage>=0)LoadStage(editorStartStage);
 #endif
         }
         void MakeSound(string name,float f0,float f1,float duration){
@@ -62,32 +79,37 @@ namespace Windcatcher {
             var clip=AudioClip.Create(name,count,1,22050,false);clip.SetData(samples,0);sounds[name]=clip;
         }
         void Sound(string name){if(!muted&&sounds.ContainsKey(name))sfx.PlayOneShot(sounds[name]);}
-        void StartGame(){deaths=0;bottleSceneSeen=captureSceneSeen=bottleFound=false;LoadStoryRoom(1);StartCutscene(1);}
+        void StartGame(){deaths=0;bottleSceneSeen=captureSceneSeen=bottleFound=false;LoadStage(0);player.position=prologue.spawn;cameraPosition=Vector2.zero;StartCutscene(1);}
         void LoadStage(int n){
-            storyRoom=0;index=Mathf.Clamp(n,0,stages.Count-1);Current.Reset();bottleFound=index>=6;player.Reset(Current,bottleFound);
-            if(index==6&&captureSceneSeen){player.stored=Vector2.right;Current.winds[0].consumed=true;}
-            cameraPosition=new Vector2(0,0);mode=ScreenMode.Play;cutscene=0;cutTime=0;queued=new Controls();accumulator=0;motes.Clear();
-            unlocked=Mathf.Max(unlocked,index+1);if(!qa){PlayerPrefs.SetInt("unlocked_v3",unlocked);PlayerPrefs.SetInt("lastStage_v3",index);PlayerPrefs.Save();}
+            storyRoom=0;index=Mathf.Clamp(n,0,stages.Count-1);bottleFound=index>=6;captureSceneSeen=index>=Campaign.ChapterThree;bottleSceneSeen=index>=6;
+            player.Reset(Current,captureSceneSeen);player.position=stages[index].spawn+Vector2.right*sectionX[index];
+            cameraPosition=new Vector2(Mathf.Clamp(player.position.x-150,0,Current.width-StageLayout.ViewWidth),0);mode=ScreenMode.Play;cutscene=0;cutTime=0;queued=new Controls();accumulator=0;motes.Clear();
+            SaveSection();
+        }
+        void SaveSection(){
+            unlocked=Mathf.Max(unlocked,index+1);if(!qa){PlayerPrefs.SetInt("unlocked_campaign",unlocked);PlayerPrefs.SetInt("lastSection_campaign",index);PlayerPrefs.Save();}
         }
         void LoadStoryRoom(int room){
-            storyRoom=room;Current.Reset();player.Reset(Current,room==2&&bottleSceneSeen);cameraPosition=Vector2.zero;
+            storyRoom=room;player.Reset(Current,room==2&&bottleSceneSeen);cameraPosition=Vector2.zero;
             mode=ScreenMode.Play;cutscene=0;cutTime=0;queued=new Controls();accumulator=0;motes.Clear();
         }
         void AdvanceRoom(){
             oldStage=Current;oldCamera=cameraPosition;oldPlayer=player.position;
-            if(storyRoom==1)LoadStage(0);
+            if(storyRoom==0 && index==5)LoadStage(6);
+            else if(storyRoom==1)LoadStage(0);
             else if(storyRoom==2)LoadStage(6);
-            else if(index==5)LoadStoryRoom(2);
+            
             else if(index==stages.Count-1){mode=ScreenMode.Ending;return;}
             else LoadStage(index+1);
             transition=.85f;
         }
-        void Restart(){if(storyRoom!=0){int room=storyRoom;LoadStoryRoom(room);if(room==1)StartCutscene(1);else if(!bottleSceneSeen)StartCutscene(2);}else LoadStage(index);deathFade=.32f;}
-        void StartCutscene(int n){cutscene=n;cutTime=0;player.velocity=Vector2.zero;queued=new Controls();accumulator=0;if(n==2){StoryWorld.Settle(Current,player,false);cameraPosition=Vector2.zero;}}
+        void Restart(){deathFade=.48f;respawning=true;mode=ScreenMode.Play;}
+        void Respawn(){if(storyRoom!=0){int room=storyRoom;LoadStoryRoom(room);if(room==1)StartCutscene(1);else if(!bottleSceneSeen)StartCutscene(2);}else LoadStage(index);}
+        void StartCutscene(int n){cutscene=n;cutTime=0;player.velocity=Vector2.zero;queued=new Controls();accumulator=0;if(n==2){player.position=ClearingPickup-Vector2.right*200;music.Pause();}}
         void EndCutscene(){
-            if(cutscene==1){player.Reset(Current,false);}
-            if(cutscene==2){StoryWorld.Settle(Current,player,true);bottleFound=true;player.hasBottle=true;bottleSceneSeen=true;}
-            if(cutscene==3){captureSceneSeen=true;player.Reset(Current,true);player.position=new Vector2(105,40);Current.winds[0].consumed=true;player.stored=Vector2.right;}
+            if(cutscene==1){player.position=storyRoom==1?Current.spawn:prologue.spawn;}
+            if(cutscene==2){player.position=ClearingPickup;music.UnPause();bottleFound=true;bottleSceneSeen=true;player.hasBottle=false;}
+            if(cutscene==3){captureSceneSeen=true;player.Reset(Current,true);player.position=CliffLanding;cameraPosition=new Vector2(Mathf.Clamp(player.position.x-150,0,Current.width-StageLayout.ViewWidth),Current.FloorOffset(player.position.x));}
             cutscene=0;queued=new Controls();
         }
         void Update(){
@@ -101,30 +123,37 @@ namespace Windcatcher {
             if(mode==ScreenMode.Ending){if(Input.GetKeyDown(KeyCode.Return))mode=ScreenMode.Title;return;}
             if(Input.GetKeyDown(KeyCode.Escape)){mode=mode==ScreenMode.Pause?ScreenMode.Play:ScreenMode.Pause;queued=new Controls();return;}
             if(mode==ScreenMode.Pause)return;
-            if(transition>0){transition-=dt;if(transition<=0){if(storyRoom==2&&!bottleSceneSeen)StartCutscene(2);else if(storyRoom==0&&index==6&&!captureSceneSeen)StartCutscene(3);}return;}
-            if(deathFade>0){deathFade-=dt;return;}
+            if(transition>0){transition-=dt;if(transition<=0){if(storyRoom==2&&!bottleSceneSeen)StartCutscene(2);}return;}
+            if(deathFade>0){deathFade-=dt;if(respawning&&deathFade<=.24f){Respawn();respawning=false;}return;}
             if(cutscene!=0){
                 cutTime+=dt;
-                if(cutscene==1)player.position=Current.spawn;
+                if(cutscene==1)player.position=prologue.spawn;
                 UpdateStory(dt);
                 if(Input.GetKeyDown(GameBindings.Skip)||cutTime>StoryDuration)EndCutscene();
                 UpdateCamera(dt);UpdateMotes(dt);return;
             }
             if(Input.GetKeyDown(KeyCode.R)){Restart();return;}
             float move=(Input.GetKey(KeyCode.RightArrow)||Input.GetKey(KeyCode.D)?1:0)-(Input.GetKey(KeyCode.LeftArrow)||Input.GetKey(KeyCode.A)?1:0);
-            bool dash=Input.GetKeyDown(KeyCode.LeftShift)||Input.GetKeyDown(KeyCode.RightShift);
-            if(Input.GetKeyDown(KeyCode.LeftArrow)||Input.GetKeyDown(KeyCode.A)){if(clock-lastLeft<tuning.tapWindow)dash=true;lastLeft=clock;}
-            if(Input.GetKeyDown(KeyCode.RightArrow)||Input.GetKeyDown(KeyCode.D)){if(clock-lastRight<tuning.tapWindow)dash=true;lastRight=clock;}
-            var input=GameBindings.Read(move,dash);queued.move=input.move;queued.held=input.held;queued.jump|=input.jump;queued.dash|=input.dash;queued.bottle|=input.bottle;
+            var input=GameBindings.Read(move);queued.move=input.move;queued.held=input.held;queued.jump|=input.jump;queued.bottle|=input.bottle;
             bool wasGrounded=player.grounded;accumulator+=dt;
             while(accumulator>=1f/120){
-                player.Step(Current,tuning,queued,1f/120);queued.jump=queued.dash=queued.bottle=false;accumulator-=1f/120;
-                if(player.signal!=null){Sound(player.signal);if(player.signal=="jump"||player.signal=="dash"||player.signal=="release"||player.signal=="capture")Burst(player.position,player.signal=="release"?30:10,Col("e7f0b7"));if(player.signal=="release"){shake=.12f;flash=.04f;releaseAnimation=.28f;}if(player.signal=="airOnly"){toastTime=2;}}
+
+                player.Step(Current,tuning,queued,1f/120);
+                if(storyRoom==0){
+                    int next=index;
+                    while(next+1<stages.Count && next!=5 && next!=7 && player.position.x>=sectionX[next+1])next++;
+                    while(next>0 && next!=6 && next!=8 && player.position.x<sectionX[next])next--;
+                    if(next!=index){index=next;SaveSection();}
+                }
+                bool dead=player.Dead(Current);
+
+                if(dead){Sound("death");deaths++;Restart();return;}
+                queued.jump=queued.bottle=false;accumulator-=1f/120;
+                if(player.signal!=null){Sound(player.signal);if(player.signal=="jump"||player.signal=="release"||player.signal=="capture")Burst(player.position,player.signal=="release"?30:10,Col("e7f0b7"));if(player.signal=="release"){shake=.12f;flash=.04f;releaseAnimation=.28f;}if(player.signal=="airOnly"){toastTime=2;}}
             }
-            if(!wasGrounded&&player.grounded)landingTime=.25f;
-            if(player.Dead(Current)){Sound("death");deaths++;Restart();return;}
-            
-            if(storyRoom==0&&index==6&&!captureSceneSeen&&player.position.x<150){StartCutscene(3);return;}
+            if(player.windRunning)landingTime=0;else if(!wasGrounded&&player.grounded)landingTime=.25f;
+            if(storyRoom==0&&index==5&&!bottleSceneSeen&&player.position.x>=clearingX+90){StartCutscene(2);return;}
+            if(storyRoom==0&&index==7&&!captureSceneSeen&&player.position.x>=CliffEdge.x-100){StartCutscene(3);return;}
             if(player.position.x>Current.width-20){
                 AdvanceRoom();
             }
@@ -132,9 +161,13 @@ namespace Windcatcher {
         }
         void UpdateCamera(float dt){
             cinematicZoom=Mathf.MoveTowards(cinematicZoom,cutscene==2||cutscene==3?1:0,dt*2.5f);
-            var goal=new Vector2(Mathf.Clamp(player.position.x-150,0,Mathf.Max(0,Current.width-StageLayout.ViewWidth)),Mathf.Max(0,player.position.y-160));
-            if(cutscene==2)goal=Vector2.Lerp(goal,new Vector2(140,35),cinematicZoom);
-            if(cutscene==3)goal=Vector2.Lerp(goal,new Vector2(-65,-25),cinematicZoom);
+            var goal=new Vector2(Mathf.Clamp(player.position.x-150,0,Mathf.Max(0,Current.width-StageLayout.ViewWidth)),Mathf.Max(Current.FloorOffset(player.position.x),player.position.y-160));
+            if(cutscene==2)goal=Vector2.Lerp(goal,new Vector2(ClearingPickup.x-190,35),cinematicZoom);
+            if(cutscene==3){
+                float wide=CliffSequence.Overview(cutTime);
+                float center=Mathf.Lerp(player.position.x+24,(CliffEdge.x+CliffLanding.x)*.5f,wide);
+                goal=new Vector2(center-ViewWidth*.5f,Mathf.Lerp(player.position.y,(CliffEdge.y+CliffLanding.y)*.5f,wide)-ViewWidth*9/16*.32f);
+            }
             cameraPosition=Vector2.Lerp(cameraPosition,goal,1-Mathf.Exp(-12*dt));
         }
         void Burst(Vector2 p,int count,Color c){for(int i=0;i<count;i++){float a=i*2.399f;float life=.3f+(i%5)*.09f;motes.Add(new Mote{p=p+Vector2.up*10,v=new Vector2(Mathf.Cos(a),Mathf.Sin(a))*(25+i*3),life=life,max=life,color=c});}}
@@ -160,7 +193,8 @@ namespace Windcatcher {
                 else DrawCinematic();
                 if(mode==ScreenMode.Pause)DrawPause();
                 if(mode==ScreenMode.Ending)DrawEnding();
-                if(deathFade>0)Box(0,0,960,540,Col("142c3d",deathFade/.32f));
+                if(deathFade>0)Box(0,0,960,540,new Color(0,0,0,Mathf.Clamp01(1-Mathf.Abs(deathFade-.24f)/.20f)));
+                if(cutscene==3&&cutTime<.7f)Box(0,0,960,540,new Color(0,0,0,1-Mathf.Abs(cutTime-.35f)/.35f));
                 if(flash>0)Box(0,0,960,540,Col("f5eac2",flash*3));
             }
             GUI.EndGroup();GUI.matrix=Matrix4x4.identity;
@@ -175,7 +209,7 @@ namespace Windcatcher {
         Rect WorldRect(Rect r,Vector2 cam){return new Rect(Mathf.Round((r.x-cam.x)*worldScale),Mathf.Round((540/worldScale-r.yMax+cam.y)*worldScale),r.width*worldScale,r.height*worldScale);}
         void SpriteWorld(Texture2D tex,float x,float y,float w,float h,Vector2 cam,Color? color=null){Rect r=WorldRect(new Rect(x,y,w,h),cam);Tex(tex,r.x,r.y,r.width,r.height,color);}
         void DrawWorld(Stage stage,Vector2 cam,Vector2 pos,bool current){
-            worldScale=960/Mathf.Lerp(StageLayout.ViewWidth,360,cinematicZoom);
+            worldScale=960/ViewWidth;
             if(shake>0&&current)cam+=new Vector2(Mathf.Sin(clock*120),Mathf.Cos(clock*100))*shake*7;
             Background(cam);
             bool quiet=stage==prologue||stage==clearing;
@@ -190,16 +224,23 @@ namespace Windcatcher {
                 if(p.height<30)for(float x=p.x+12;x<p.xMax-8;x+=27){Rect root=WorldRect(new Rect(x,p.y-8-x%11,3,15),cam);Box(root.x,root.y,root.width,root.height,Col("527662"));}
             }
             if(!quiet)foreach(var p in stage.platforms)if(p.width>210&&p.x>0){SpriteWorld(HillArt.windmill,p.x+p.width-95,p.yMax,85,105,cam);}
-            if(stage==clearing){SpriteWorld(PixelArt.tree,245,65,240,260,cam);
-                for(int i=0;i<8;i++)SpriteWorld(PixelArt.flower,270+i*24,65,12,18,cam);
-                if(!current||cutscene==0&&!bottleSceneSeen)SpriteWorld(PixelArt.bottle,StoryWorld.Pickup(stage).x+17,65,12,19,cam);}
-            if(current&&player.launchTime>0){for(int i=1;i<=3;i++){Color tint=new Color(.92f,.97f,.82f,(6-i)*.07f);SpriteWorld(ChildArt.right[HeroFrame()],pos.x-19-player.velocity.x*.012f*i,pos.y-2-player.velocity.y*.012f*i,38,38,cam,tint);}}
-            foreach(var w in stage.winds)if(!w.consumed){bool onGround=false;foreach(var p in stage.platforms)if(Mathf.Abs(p.yMax-w.rect.yMin)<2&&p.xMin<=w.rect.center.x&&p.xMax>=w.rect.center.x)onGround=true;DrawWind(w,cam,onGround);}
+            if(stage==chapterOne)SpriteWorld(PixelArt.tree,prologue.spawn.x-72,prologue.spawn.y,150,175,cam);
+            if(stage==clearing||stage==chapterOne){float origin=stage==chapterOne?clearingX:0;SpriteWorld(PixelArt.tree,origin+245,65,240,260,cam);
+                for(int i=0;i<8;i++)SpriteWorld(PixelArt.flower,origin+270+i*24,65,12,18,cam);
+                if(!current||cutscene==0&&!bottleSceneSeen)SpriteWorld(PixelArt.bottle,origin+StoryWorld.Pickup(clearing).x+17,65,12,19,cam);}
+            if(current&&player.launchTime>0){
+                Vector2 jet=-player.velocity.normalized;
+                for(int i=1;i<=5;i++){Vector2 point=pos+Vector2.up*11+jet*(9+i*4);Rect streak=WorldRect(new Rect(point.x,point.y,6-i,2),cam);Box(streak.x,streak.y,streak.width,streak.height,Col("ddf7ed",(6-i)*.13f));}
+                for(int i=1;i<=3;i++){Color tint=new Color(.92f,.97f,.82f,(6-i)*.07f);SpriteWorld(ChildArt.right[HeroFrame()],pos.x-19-player.velocity.x*.012f*i,pos.y-2-player.velocity.y*.012f*i,38,38,cam,tint);}}
+            foreach(var w in stage.winds){
+                bool onGround=stage.platforms.Exists(p=>Mathf.Abs(p.yMax-w.rect.yMin)<2 && p.xMin<=w.rect.center.x && p.xMax>=w.rect.center.x);
+                DrawWind(w,cam,onGround);
+            }
             foreach(var h in stage.thorns){
                 Rect baseRect=WorldRect(new Rect(h.x-3,h.y-3,h.width+6,8),cam);
                 Box(baseRect.x,baseRect.y,baseRect.width,baseRect.height,Col("392c43"));
-                for(float x=h.x;x<h.xMax;x+=16){
-                    float width=Mathf.Min(16,h.xMax-x);
+                for(float x=h.x;x<h.xMax;x+=20){
+                    float width=Mathf.Min(20,h.xMax-x);
                     for(int y=0;y<h.height;y+=2){
                         float inset=y/h.height*(width/2-1);
                         Rect r=WorldRect(new Rect(x+inset,h.y+y,width-inset*2,2),cam);
@@ -211,16 +252,17 @@ namespace Windcatcher {
             }
             if(cutscene!=3)for(int i=0;i<stage.signs.Count;i++){var sign=stage.signs[i];Rect post=WorldRect(new Rect(sign.position.x-2,sign.position.y,4,55),cam);Box(post.x,post.y,post.width,post.height,Col("8d9c99"));Rect board=WorldRect(new Rect(sign.position.x-60,sign.position.y+50,120,72),cam);if(board.xMax>0&&board.x<960){var matrix=GUI.matrix;GUI.matrix=matrix*Matrix4x4.TRS(new Vector3(board.x,board.y,0),Quaternion.identity,Vector3.one*(worldScale/2));PictorialGuide.Draw(0,0,sign.customLesson?sign.lesson:PictorialGuide.For(stage.number,i),clock);GUI.matrix=matrix;}}
             // Stage exit banner.
-            if(!quiet){float exit=stage.width-55;Rect pole=WorldRect(new Rect(exit,40,2,45),cam);Box(pole.x,pole.y,4,90,Col("d6bd84"));Box(pole.x+4,pole.y+4,36,19,Col("d78665"));Text("›",pole.x+8,pole.y-3,25,28,25,Col("f5ebcb"));}
+            if(!quiet){float exit=stage.width-55;Rect pole=WorldRect(new Rect(exit,40+stage.FloorOffset(exit),2,45),cam);Box(pole.x,pole.y,4,90,Col("d6bd84"));Box(pole.x+4,pole.y+4,36,19,Col("d78665"));Text("›",pole.x+8,pole.y-3,25,28,25,Col("f5ebcb"));}
             if(current)foreach(var m in motes){Rect r=WorldRect(new Rect(m.p.x,m.p.y,2,2),cam);Color c=m.color;c.a=m.life/m.max;Box(r.x,r.y,r.width,r.height,c);}
-            int frame=current?HeroFrame():0;bool reverse=current&&player.facing<0;
+            int frame=current&&cutscene!=3?HeroFrame():0;bool reverse=current&&player.facing<0;
             if(current&&player.action==2)reverse=player.stored.x>=0;
             Rect hr=WorldRect(new Rect(pos.x-19,pos.y-2,38,38),cam);
             Texture2D storySprite=current?StorySprite():null;
-            if(storySprite!=null){Rect sr=WorldRect(new Rect(pos.x-24,pos.y-4,48,48),cam);Tex(storySprite,sr.x,sr.y,sr.width,sr.height);}
+            if(current&&cutscene==3){CliffSequence.Draw(WorldRect(CliffSequence.FrameBounds(pos),cam),cutTime);}
+            else if(storySprite!=null){Rect sr=WorldRect(new Rect(pos.x-24,pos.y-4,48,48),cam);Tex(storySprite,sr.x,sr.y,sr.width,sr.height);}
             else Tex(reverse?ChildArt.left[frame]:ChildArt.right[frame],hr.x,hr.y,hr.width,hr.height);
             if(current&&cutscene==1&&cutTime<2.8f){float b=Mathf.Sin(clock*2)*2;Box(hr.x+45,hr.y-5+b,5,5,Col("effce9",.65f));Box(hr.x+54,hr.y-15+b,3,3,Col("effce9",.45f));}
-            if(current&&player.hasBottle&&frame/12!=(int)ChildMotion.Capture&&frame/12!=(int)ChildMotion.Release&&frame/12!=(int)ChildMotion.Pickup&&cutscene!=2&&cutscene!=3)SpriteWorld(PixelArt.bottle,pos.x-15,pos.y+6,7,11,cam);
+            if(current&&(bottleFound||player.hasBottle)&&frame/12!=(int)ChildMotion.Capture&&frame/12!=(int)ChildMotion.Release&&frame/12!=(int)ChildMotion.Pickup&&cutscene!=2&&cutscene!=3)SpriteWorld(PixelArt.bottle,pos.x+(reverse?-7:2),pos.y+6,5,8,cam);
             if(current&&cutscene==2)DrawBottleScene(cam);
             if(current&&cutscene==3)DrawCaptureScene(cam);
             // Drifting seed pixels in the foreground.
@@ -235,23 +277,25 @@ namespace Windcatcher {
                 if(cutTime<5.2f)return (int)ChildMotion.Capture*12+Mathf.Clamp((int)((cutTime-4.6f)*20),0,11);
                 return ChildArt.Frame(ChildMotion.Idle,clock,8);
             }
-            if(cutscene==3)return ChildArt.Frame(cutTime<1.7f?ChildMotion.Walk:cutTime<2.4f?ChildMotion.Surprise:ChildMotion.Capture,cutTime,12);
+            
             if(player.action==1)return (int)ChildMotion.Capture*12+Mathf.Clamp((int)((1-player.actionTime/tuning.captureDelay)*12),0,11);
             if(player.action==2)return (int)ChildMotion.Release*12+2;
             if(releaseAnimation>0)return (int)ChildMotion.Release*12+Mathf.Clamp(3+(int)((1-releaseAnimation/.28f)*9),3,11);
+            if(player.windRunning)return ChildArt.Frame(ChildMotion.Run,clock,18);
             if(landingTime>0)return (int)ChildMotion.Land*12+Mathf.Clamp((int)((1-landingTime/.25f)*12),0,11);
-            if(player.dashTime>0)return ChildArt.Frame(ChildMotion.Dash,clock,24);
+            
             if(!player.grounded)return ChildArt.Frame(player.velocity.y>0?ChildMotion.Rise:ChildMotion.Fall,clock,12);
             return ChildArt.Frame(Mathf.Abs(player.velocity.x)>140?ChildMotion.Run:Mathf.Abs(player.velocity.x)>15?ChildMotion.Walk:ChildMotion.Idle,clock,Mathf.Abs(player.velocity.x)>140?18:12);
         }
         void DrawWind(WindArea w,Vector2 cam,bool onGround){
-            Rect r=WorldRect(w.rect,cam);if(r.xMax<0||r.x>960||r.y>540||r.yMax<0)return;
+            Rect area=w.rect;
+            Rect r=WorldRect(area,cam);if(r.xMax<0||r.x>960||r.y>540||r.yMax<0)return;
             Color c=w.direction.x<0?Col("e6b57e"):w.direction.y>0?Col("d6ecaa"):Col("bcf1e0");
             Color fill=c;fill.a=.11f;Box(r.x,r.y,r.width,r.height,fill);Color border=c;border.a=.4f;
             Box(r.x,r.y,2,r.height,border);Box(r.xMax-2,r.y,2,r.height,border);
             for(int i=0;i<24;i++){
                 float px=Mathf.Repeat(i*31+clock*85*w.direction.x,w.rect.width),py=Mathf.Repeat(i*19+clock*70*w.direction.y,w.rect.height);
-                Rect line=WorldRect(new Rect(w.rect.x+px,w.rect.y+py,w.direction.y>0?1:8,w.direction.y>0?9:1),cam);Color lc=c;lc.a=.3f+(i%3)*.17f;Box(line.x,line.y,line.width,line.height,lc);
+                Rect line=WorldRect(new Rect(area.x+px*area.width/w.rect.width,area.y+py*area.height/w.rect.height,w.direction.y>0?1:8,w.direction.y>0?9:1),cam);Color lc=c;lc.a=.3f+(i%3)*.17f;Box(line.x,line.y,line.width,line.height,lc);
             }
             if(w.rect.width>250){
                 for(float wx=w.rect.x+30;wx<w.rect.xMax-10;wx+=65){var arrow=WorldRect(new Rect(wx,w.rect.center.y,16,12),cam);PictorialGuide.Arrow(arrow.x,arrow.y,w.direction.x<0?-1:1,c,1.5f);}
@@ -259,11 +303,11 @@ namespace Windcatcher {
             // Ground emitter stones.
             if(onGround){Box(r.x+6,r.yMax-8,r.width-12,8,Col("597f75"));for(float x=r.x+12;x<r.xMax-10;x+=14)Box(x,r.yMax-10,6,3,c);}
         }
-        float StoryDuration {get{return cutscene==1?6.5f:cutscene==2?14.3f:9.4f;}}
+        float StoryDuration {get{return cutscene==1?6.5f:cutscene==2?14.3f:CliffSequence.Duration;}}
         void UpdateStory(float dt){
             if(cutscene==2){
-                Vector2 end=StoryWorld.Pickup(Current);float t=cutTime;
-                if(t<5.2f)player.position=Vector2.Lerp(Current.spawn,end,Mathf.SmoothStep(0,1,Mathf.Clamp01((t-.6f)/3)));
+                Vector2 end=ClearingPickup;float t=cutTime;
+                if(t<5.2f)player.position=Vector2.Lerp(end-Vector2.right*200,end,Mathf.SmoothStep(0,1,Mathf.Clamp01((t-.6f)/3)));
                 else if(t<6)player.position=end+Vector2.left*(42*Mathf.SmoothStep(0,1,(t-5.2f)/.8f));
                 else if(t<9.8f)player.position=end+Vector2.left*42+Vector2.right*(Mathf.Sin(t*65)*.8f);
                 else if(t<11)player.position=end+Vector2.left*42;
@@ -273,10 +317,21 @@ namespace Windcatcher {
                 foreach(float beat in new[]{6.5f,6.9f,7.3f,7.7f})if(t>=beat&&t-dt<beat)Sound("laugh");
             }
             if(cutscene==3){
-                player.position=new Vector2(Mathf.Lerp(48,105,Mathf.Clamp01(cutTime/1.7f)),40);
-                if(cutTime>=3&&cutTime-dt<3)Sound("inhale");
-                if(cutTime>=3.8f){Current.winds[0].consumed=true;player.stored=Vector2.right;}
-                if(cutTime>=3.8f&&cutTime-dt<3.8f){Sound("capture");Burst(player.position+new Vector2(15,23),12,Col("bff5e5"));}
+                float t=cutTime;
+                var pose=CliffSequence.At(t);float q=CliffSequence.Progress(pose,t);
+                Vector2 edge=CliffEdge-Vector2.right*7;
+                Vector2 watch=edge-Vector2.right*88,runStart=watch-Vector2.right*48;
+                if(pose<Pose.Tiptoe)player.position=watch;
+                else if(pose==Pose.Tiptoe)player.position=Vector2.Lerp(watch,runStart,q);
+                else if(pose==Pose.Sprint)player.position=Vector2.Lerp(runStart,edge-Vector2.right*15,q*q);
+                else if(pose==Pose.Skid)player.position=Vector2.Lerp(edge-Vector2.right*15,edge,1-(1-q)*(1-q));
+                else if(pose<Pose.Flight)player.position=edge;
+                else if(pose==Pose.Flight)player.position=Vector2.Lerp(edge,CliffLanding,q)+Vector2.up*(420*q*(1-q));
+                else player.position=CliffLanding;
+                if(t>=CliffSequence.Start(Pose.Inhale)&&t-dt<CliffSequence.Start(Pose.Inhale))Sound("inhale");
+                if(t>=CliffSequence.Start(Pose.Seal)&&t-dt<CliffSequence.Start(Pose.Seal)){Sound("capture");}
+                if(t>=CliffSequence.Start(Pose.Flight)&&t-dt<CliffSequence.Start(Pose.Flight)){Sound("release");shake=.18f;Burst(edge,30,Col("bff5e5"));}
+                if(t>=CliffSequence.Start(Pose.Sprawl)&&t-dt<CliffSequence.Start(Pose.Sprawl))Sound("fall");
             }
         }
         Texture2D StorySprite(){
@@ -288,17 +343,16 @@ namespace Windcatcher {
                 if(t>=11.6f&&t<12.8f)return CinematicArt.Frame(StoryMotion.Retrieve,(t-11.6f)/1.2f);
                 if(t>=12.8f)return CinematicArt.Frame(StoryMotion.Inspect,(t-12.8f)/1.5f);
             }
-            if(cutscene==3){
-                if(t>=3&&t<4.2f)return CinematicArt.Frame(StoryMotion.Startle,(t-3)/1.2f);
-                if(t>=4.2f)return CinematicArt.Frame(StoryMotion.Inspect,Mathf.PingPong((t-4.2f)/3.4f,1));
-            }return null;
+            return null;
         }
         void DrawBottleScene(Vector2 cam){
-            Vector2 end=StoryWorld.Pickup(Current);float floor=end.y,x=end.x+17,t=cutTime;
+            Vector2 end=ClearingPickup;float floor=end.y,x=end.x+17,t=cutTime;
             // The dropped bottle stays behind when the child is knocked backwards.
             if(t<3.6f)SpriteWorld(PixelArt.bottle,x+Mathf.Sin(clock*18)*1.5f,floor,10,16,cam);
             else if(t>=5.2f&&t<11.6f){float drop=Mathf.Clamp01((t-5.2f)/.65f);SpriteWorld(PixelArt.bottle,x,floor+14*(1-drop),10,16,cam);}
             if(t>=5.2f&&t<9.8f){
+                Box(0,0,960,540,Col("15263e",.4f));for(int i=0;i<80;i++){float rx=Mathf.Repeat(i*107-clock*220,960),ry=Mathf.Repeat(i*79+clock*520,540);Box(rx,ry,2,9,Col("bcdbea",.65f));}
+                if(Mathf.Repeat(t-5.2f,1.65f)<.09f)Box(0,0,960,540,Col("efffff",.65f));
                 float grow=Mathf.SmoothStep(0,1,Mathf.Clamp01((t-5.2f)/.7f)),fly=Mathf.Max(0,t-8.6f);
                 float laugh=t>=6&&t<8.6f?Mathf.Sin((t-6)*16):0;
                 float cx=x+fly*300,cy=floor+22+grow*42+fly*80+Mathf.Abs(laugh)*4;
@@ -309,21 +363,23 @@ namespace Windcatcher {
             }
         }
         void DrawCaptureScene(Vector2 cam){
-            Vector2 mouth=player.position+new Vector2(15,22);
-            if(cutTime<2.4f)SpriteWorld(PixelArt.bottle,mouth.x+Mathf.Sin(cutTime*35)*1.2f,mouth.y-5,8,13,cam);
-            if(cutTime>=3&&cutTime<3.8f){
-                var area=Current.winds[0].rect;float progress=(cutTime-3)/.8f;
+            Pose pose=CliffSequence.At(cutTime);
+            if(pose==Pose.Think||pose==Pose.Reach&&CliffSequence.Progress(pose,cutTime)<.35f){
+                Rect thought=WorldRect(new Rect(player.position.x+7,player.position.y+34,12,15),cam);
+                Text("?",thought.x,thought.y,30,34,23,Col("fff3c8"));
+            }
+            if(pose==Pose.Inhale){
+                // Bottle lip relative to the foot pivot in the approved inhale pose.
+                Vector2 mouth=player.position+new Vector2(2,13)*CliffSequence.PixelSize;
+                var area=CliffWind.rect;float progress=CliffSequence.Progress(pose,cutTime);
                 for(int i=0;i<32;i++){float q=Mathf.Repeat(progress*2+i/32f,1);Vector2 from=new Vector2(area.x+(i*29)%area.width,area.y+(i*19)%area.height);
                     Vector2 p=Vector2.Lerp(from,mouth,q);p.y+=Mathf.Sin(q*Mathf.PI*3+i)*8*(1-q);Rect r=WorldRect(new Rect(p.x,p.y,5*(1-q)+1,1.5f),cam);Box(r.x,r.y,r.width,r.height,Col("e6fff0",.9f));}
             }
-            if(cutTime>=4.2f&&cutTime<8.7f){
-                float pulse=Mathf.Sin(cutTime*4)*.3f+.7f;Rect r=WorldRect(new Rect(mouth.x+8,mouth.y+9,2,8),cam);Box(r.x,r.y,r.width,r.height,Col("fff3bc",pulse));Box(r.x-4,r.y+5,r.width+8,2,Col("fff3bc",pulse));
-            }
         }
         void DrawHUD(){
-            if(storyRoom==0)Text((index+1).ToString("00")+" / "+stages.Count,25,20,120,30,18,Col("fff8e1"));
+            if(storyRoom==0)Text(Campaign.Label(index),25,20,120,30,18,Col("fff8e1"));
             if(player.hasBottle){Tex(player.stored==Vector2.zero?PixelArt.bottle:HillArt.bottleFilled,885,20,28,44);if(player.stored!=Vector2.zero)PictorialGuide.Arrow(924,33,player.stored.y>0?2:player.stored.x<0?-1:1,Col("fff7d8"));PictorialGuide.Key(830,27,3,player.action!=0,.7f);}
-            if(storyRoom==1){
+            if(storyRoom==1||Current==chapterOne&&player.position.x<sectionX[0]){
                 Box(345,22,270,64,Col("263e4a",.9f));
                 PictorialGuide.Key(370,40,0,Mathf.Repeat(clock,2)<1);PictorialGuide.Key(412,40,1,Mathf.Repeat(clock,2)>=1);
                 Tex(ChildArt.right[ChildArt.Frame(ChildMotion.Walk,clock,12)],480,30,48,48);
@@ -346,17 +402,17 @@ namespace Windcatcher {
             for(int i=0;i<16;i++){SpriteWorld(PixelArt.dirt,i*32,-35,32,70,Vector2.zero);SpriteWorld(PixelArt.grass,i*32,30,32,12,Vector2.zero);}
             SpriteWorld(PixelArt.tree,285,35,150,173,Vector2.zero);SpriteWorld(ChildArt.right[ChildArt.Frame(ChildMotion.Idle,clock,8)],330,34,40,40,Vector2.zero);
             for(int i=0;i<12;i++)SpriteWorld(PixelArt.flower,i*43+10,35,8,15,Vector2.zero);
-            Box(58,80,380,331,Col("244a54",.72f));Box(84,110,45,3,Col("e2cf92"));Text("A LITTLE JOURNEY IN THE WIND",84,127,330,25,12,Col("dce1b2"));
+            Box(58,80,380,331,Col("244a54",.72f));Box(84,110,45,3,Col("e2cf92"));
             Text("바람잡이",80,165,365,85,64,Col("1d3844"));Text("바람잡이",77,161,365,85,64,Col("f5e7b5"));
             
             if(Button("여행 시작   ↵",84,304,327,43))StartGame();
             if(Button("스테이지 선택",84,359,156,34))mode=ScreenMode.Select;
-            if(Button("이어 하기",252,359,159,34)){captureSceneSeen=true;bottleSceneSeen=true;LoadStage(PlayerPrefs.GetInt("lastStage_v3",0));}
+            if(Button("이어 하기",252,359,159,34)){LoadStage(PlayerPrefs.GetInt("lastSection_campaign",0));}
             Text("WINDCATCHER   /   PLAYABLE DEMO",32,507,440,24,12,Col("e2e9c7"));Text("M  음악     F11  전체 화면",678,507,250,24,12,Col("e2e9c7"),TextAnchor.UpperRight);
         }
         void DrawSelection(){
             Box(0,0,960,540,Col("142e3e",.95f));Text("바람의 여정",65,45,800,50,34,Col("f1e2b0"));
-            for(int i=0;i<stages.Count;i++){int col=i%3,row=i/3;if(Button((i+1).ToString("00")+"   "+stages[i].title,65+col*280,150+row*59,266,45)){bottleSceneSeen=i>5;captureSceneSeen=i>6;LoadStage(i);if(i==6)StartCutscene(3);}}
+            for(int i=0;i<stages.Count;i++){int col=i%3,row=i/3;if(Button(Campaign.Label(i)+"   "+stages[i].title,65+col*280,150+row*59,266,45)){LoadStage(i);}}
             if(Button("돌아가기",65,465,150,36))mode=ScreenMode.Title;
         }
         void DrawPause(){
@@ -394,10 +450,10 @@ namespace Windcatcher {
             LoadStage(6);captureSceneSeen=false;StartCutscene(3);qaFreeze=false;
             yield return new WaitForSecondsRealtime(3.5f);ScreenCapture.CaptureScreenshot(Path.Combine(dir,"04_wind_startle.png"));
             yield return new WaitForSecondsRealtime(2.3f);ScreenCapture.CaptureScreenshot(Path.Combine(dir,"05_inspect_bottle.png"));
-            AssertV5(Current.winds[0].consumed&&player.stored==Vector2.right,"Wind enters bottle before wonder animation");
+            AssertV5(player.stored==Vector2.right,"Wind enters bottle before wonder animation");
             yield return new WaitForSecondsRealtime(4.2f);qaFreeze=true;
             AssertV5(cutscene==0&&captureSceneSeen&&player.hasBottle&&player.grounded&&player.stored==Vector2.right,"First capture returns grounded control with stored wind");
-            foreach(float t in new[]{0f,3.2f,5f,9f}){StartCutscene(3);cutTime=t;EndCutscene();AssertV5(player.hasBottle&&player.stored==Vector2.right&&Current.winds[0].consumed,"Capture skip "+t);}
+            foreach(float t in new[]{0f,3.2f,5f,9f}){StartCutscene(3);cutTime=t;EndCutscene();AssertV5(player.hasBottle&&player.stored==Vector2.right,"Capture skip "+t);}
             LoadStage(0);player.position=new Vector2(110,40);cameraPosition=Vector2.zero;ScreenCapture.CaptureScreenshot(Path.Combine(dir,"06_up_arrow_sign.png"));yield return new WaitForSecondsRealtime(.4f);
             LoadStage(7);player.position=new Vector2(90,40);cameraPosition=Vector2.zero;ScreenCapture.CaptureScreenshot(Path.Combine(dir,"07_space_sign.png"));yield return new WaitForSecondsRealtime(.4f);
             Debug.Log("V7_RUNTIME_QA_PASSED");Application.Quit();

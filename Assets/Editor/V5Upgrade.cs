@@ -39,8 +39,8 @@ public static class V5Upgrade {
         var level=levels[4];Check(level.platforms[0].width==level.width,"Stage five has a visible continuous lower road");
         for(int i=3;i<7;i++)Check(level.platforms[i].yMin>level.winds[0].rect.yMax,"Upper platform "+i+" is entirely above wind");
         var p=new PlayerMotor();p.Reset(level,false);float furthest=0;
-        for(int i=0;i<3600;i++){p.Step(level,new Tuning(),new Controls{move=1,dash=i%60==0},1f/120);furthest=Mathf.Max(furthest,p.position.x);}
-        Check(furthest<level.winds[0].rect.xMax-100,"Running and repeated dash cannot force the lower road: "+furthest);
+        for(int i=0;i<3600;i++){p.Step(level,new Tuning(),new Controls{move=1},1f/120);furthest=Mathf.Max(furthest,p.position.x);}
+        Check(furthest<level.winds[0].rect.xMax-100,"Running cannot force the lower road: "+furthest);
         Debug.Log("V5_LAYOUT_VERIFIED");
     }
 }

@@ -14,6 +14,7 @@ namespace Windcatcher {
                     case PieceKind.Wind:s.winds.Add(new WindArea(xy.x,xy.y,wh.x,wh.y,p.windDirection.normalized){strength=p.windStrength});break;
                     case PieceKind.Sign:s.signs.Add(new Sign(xy.x,xy.y,""){lesson=p.lesson,customLesson=true});break;
                     case PieceKind.Thorn:s.thorns.Add(new Rect(xy,wh));break;
+                    case PieceKind.Patrol:s.Patrol(xy.x,xy.y,wh.x);break;
                     case PieceKind.Spawn:s.spawn=xy;break;
                 }
             }return s;

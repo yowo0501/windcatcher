@@ -1,6 +1,6 @@
 using UnityEngine;
 namespace Windcatcher {
-    public enum PieceKind { Platform, Wind, Sign, Thorn, Spawn }
+    public enum PieceKind { Platform, Wind, Sign, Thorn, Spawn, Patrol }
     [ExecuteAlways] public class StagePiece : MonoBehaviour {
         public PieceKind kind;
         public Vector2 size=new Vector2(100,30);

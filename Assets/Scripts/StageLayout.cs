@@ -29,7 +29,7 @@ namespace Windcatcher {
         public static Vector2 Start(Stage s){var r=Clearing(s);return new Vector2(r.x+Mathf.Min(65,r.width*.22f),r.yMax);}
         public static Vector2 End(Stage s){var r=Clearing(s);return new Vector2(Mathf.Min(Start(s).x+45,r.xMax-40),r.yMax);}
         public static bool CanStart(Stage s,PlayerMotor p){var r=Clearing(s);return p.grounded&&Mathf.Abs(p.position.y-r.yMax)<.5f&&p.position.x>=r.x+20&&p.position.x<=r.xMax-5;}
-        public static void Settle(Stage s,PlayerMotor p,bool end){p.position=end?End(s):Start(s);p.velocity=Vector2.zero;p.grounded=true;p.jumps=0;p.action=0;p.actionTime=0;p.launchTime=0;p.launchMomentum=false;p.dashTime=0;p.buffer=0;p.facing=1;}
+        public static void Settle(Stage s,PlayerMotor p,bool end){p.position=end?End(s):Start(s);p.velocity=Vector2.zero;p.grounded=true;p.jumps=0;p.action=0;p.actionTime=0;p.launchTime=0;p.launchMomentum=false;p.buffer=0;p.facing=1;}
         public static Vector2 Camera(Stage s){var end=End(s);return new Vector2(Mathf.Clamp(end.x-280,0,Mathf.Max(0,s.width-StageLayout.ViewWidth)),end.y-75);}
     }
 }

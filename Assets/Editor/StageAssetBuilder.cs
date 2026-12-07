@@ -42,15 +42,20 @@ public static class StageAssetBuilder {
             return;
         }
         var world=new GameObject("World • EDIT STAGES HERE").AddComponent<WorldAuthoring>();
-        foreach(var s in WorldData.Create()){
+        AddSections(world);
+        var preview=new GameObject("Child • Animation Preview");preview.transform.SetParent(world.transform,false);preview.transform.position=new Vector3(48,56,0);preview.transform.localScale=Vector3.one*(32f/48);preview.AddComponent<SpriteRenderer>().sprite=AssetDatabase.LoadAssetAtPath<Sprite>(Root+"Child/Idle_00.png");preview.AddComponent<Animator>().runtimeAnimatorController=AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>("Assets/Animations/Child.controller");
+    }
+    public static void AddSections(WorldAuthoring world){
+        foreach(var s in WorldData.Create())AddSection(world,s);
+    }
+    public static void AddSection(WorldAuthoring world,Stage s){
             var go=new GameObject(s.number.ToString("00")+" • "+s.title);go.transform.SetParent(world.transform,false);go.transform.localPosition=new Vector3((s.number-1)%3*2600,-((s.number-1)/3)*800,0);var root=go.AddComponent<StageAuthoring>();root.number=s.number;root.stageTitle=s.title;root.width=s.width;
             int n=0;foreach(var r in s.platforms)RefreshPiece(Piece(go.transform,"Platform "+(++n),PieceKind.Platform,r.position,r.size));
-            n=0;foreach(var w in s.winds){var p=Piece(go.transform,"Wind "+(++n),PieceKind.Wind,w.rect.position,w.rect.size);p.windDirection=w.direction;RefreshPiece(p);}
+            n=0;foreach(var w in s.winds){var p=Piece(go.transform,"Wind "+(++n),PieceKind.Wind,w.rect.position,w.rect.size);p.windDirection=w.direction;p.windStrength=w.strength;RefreshPiece(p);}
             for(int i=0;i<s.signs.Count;i++){var p=Piece(go.transform,"Picture sign "+(i+1),PieceKind.Sign,s.signs[i].position,new Vector2(120,72));p.lesson=PictorialGuide.For(s.number,i);RefreshPiece(p);}
+            foreach(var route in s.patrols)RefreshPiece(Piece(go.transform,"Patrol",PieceKind.Patrol,route.position,new Vector2(route.width,12)));
             n=0;foreach(var r in s.thorns)RefreshPiece(Piece(go.transform,"Thorn "+(++n),PieceKind.Thorn,r.position,r.size));
             var spawn=Piece(go.transform,"Spawn",PieceKind.Spawn,s.spawn,Vector2.one);RefreshPiece(spawn);
-        }
-        var preview=new GameObject("Child • Animation Preview");preview.transform.SetParent(world.transform,false);preview.transform.position=new Vector3(48,56,0);preview.transform.localScale=Vector3.one*(32f/48);preview.AddComponent<SpriteRenderer>().sprite=AssetDatabase.LoadAssetAtPath<Sprite>(Root+"Child/Idle_00.png");preview.AddComponent<Animator>().runtimeAnimatorController=AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>("Assets/Animations/Child.controller");
     }
     public static void RefreshPiece(StagePiece p){
         var child=p.transform.Find("Visual");if(child==null){var go=new GameObject("Visual");go.transform.SetParent(p.transform,false);child=go.transform;}
