@@ -1,0 +1,11 @@
+Built-in image_gen used; transparent sprite sheet generated from existing ActionSheet.png character reference.
+Final generation specification:
+Six columns by six rows of equally spaced full-body pixel sprites, transparent background, no text or scenery. White bob-haired red-eyed child with cowlick, beige patched blue-stitched cape, dark shorts and brown boots. All facing right, consistent scale and baseline.
+Row 1: six sequential frames of a shocked backward fall to the left, ending seated, no bottle.
+Row 2: six frames of a seated fearful trembling loop, shaking hands near mouth, wide eyes and sweat, no bottle.
+Row 3: six frames of cautiously rising from seated to standing, pushing against ground, no bottle.
+Row 4: six frames of bending down, grasping one blue glass bottle from ground, lifting it and standing.
+Row 5: six frames of being startled by wind entering the held bottle, head recoils, shoulders flinch, arms pull bottle back then settle.
+Row 6: six frames examining bottle with wonder, raising to eye level, tilting, leaning head to inspect and subtle smile.
+Preserve reference identity and outfit; isolated cells; no clipped limbs or hair; no duplicated bottles or extra effects outside cells.
+Source sheet copied into Assets/Resources/ArtV7/StorySheet.png and outputs/컷씬_새동작_36프레임.png. Unity slices to consistent pixel-sized frames and imports six animation clips.

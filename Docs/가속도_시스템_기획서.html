@@ -1,0 +1,72 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>바람잡이 · 이동과 바람 시스템 기획서</title>
+<style>body{margin:0;background:#edf1e8;color:#243e48;font:16px/1.8 'Malgun Gothic',sans-serif}main{max-width:1000px;margin:40px auto;background:#fffdf4;padding:60px}h1{font-size:42px;margin:0}h2{font-size:25px;margin:48px 0 16px;border-bottom:2px solid #b0c8b0;padding-bottom:10px}h3{margin-top:30px}p{max-width:900px}small{color:#59756e}table{width:100%;border-collapse:collapse;font-size:14px;margin:16px 0}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #dce3d8;vertical-align:top}th{background:#e7eee0}code,pre{font-family:Consolas,monospace;background:#e9eee4}code{padding:2px 5px}pre{padding:20px;white-space:pre-wrap;line-height:1.7}a{color:#35695d}.lead{font-size:22px;color:#55796c}.note{padding:18px 24px;border-left:4px solid #b2a361;background:#f2efde}@media print{body{background:white}main{margin:0;padding:15px}h2{break-after:avoid}tr,pre{break-inside:avoid}}</style>
+<main><small>WINDCATCHER · DEMO SYSTEM DESIGN · 2026.11.28 · v0.4</small><h1>바람잡이<br>이동과 바람 시스템</h1><p class="lead">대시로 속도를 만들고, 바람으로 키우고,<br>작은 병으로 다음 도약에 이어 붙인다.</p>
+<p>첨부 기획서의 핵심인 가속도 누적, 더블 점프, 바람 칸과 바람 병을 실행 가능한 규칙으로 구체화했다. 아래 숫자는 원본 기획서에 주어진 값이 아니라 이번 데모에 제안하고 적용한 초기 튜닝 값이다. 실제 구현의 기준은 <code>Assets/Resources/MovementTuning.json</code>이며 게임 시작 시 읽는다.</p>
+<h2>1. 좌표, 시간과 상태</h2>
+<p>세계 좌표 1 단위는 도트 1픽셀이다. 오른쪽을 +X, 위쪽을 +Y로 사용한다. 기본 화면은 600×337.5 세계 단위를 보여 주며, 실제 창에서는 확대해 그린다. 캐릭터 충돌 범위는 10×18, 그림은 48×48픽셀 PNG를 세계 좌표 38×38 크기로 표시한다. 위치는 발바닥 중앙을 기준으로 한다.</p>
+<p>이동 계산은 렌더링과 분리해 <b>1/120초 고정 간격</b>으로 실행한다. 프레임마다 최대 0.05초를 누적하므로 극심한 성능 저하에서는 시뮬레이션이 느려질 수 있지만 한 프레임에 큰 거리를 순간 이동하지 않는다.</p>
+<table><tr><th>상태</th><th>보관하는 정보</th></tr><tr><td>플레이어</td><td>위치, 속도, 바라보는 방향, 접지, 사용한 점프 수, 공중 대시 사용 가능 여부</td></tr><tr><td>바람 병</td><td>해금 여부, 저장 방향(빈 병 / 오른쪽 / 위 / 왼쪽), 흡수·발사 대기 시간</td></tr><tr><td>바람 칸</td><td>영역, 방향, 흡수되어 사라졌는지 여부</td></tr><tr><td>진행</td><td>현재 스테이지, 컷씬 상태, 이어 하기 위치, 다시 일어난 횟수</td></tr></table>
+<h2>2. 기준 수치</h2>
+<table><tr><th>항목 / 설정 이름</th><th>초깃값</th><th>역할</th></tr>
+<tr><td>runSpeed</td><td>100 px/s</td><td>일반 이동 목표 속도</td></tr>
+<tr><td>groundAcceleration / airAcceleration</td><td>850 / 300 px/s²</td><td>지상 / 공중에서 방향키로 속도를 바꾸는 힘</td></tr>
+<tr><td>groundDrag / airDrag</td><td>650 / 24 px/s²</td><td>무입력 시 감속. 이동 방향과 같은 초과 속도도 24로만 줄인다.</td></tr>
+<tr><td>gravity / fallGravity</td><td>650 / 850 px/s²</td><td>상승 / 하강 중 중력. 낙하는 더 빠르게 한다.</td></tr>
+<tr><td>jumpSpeed / doubleJumpSpeed</td><td>230 / 215 px/s</td><td>첫 점프 / 공중 점프의 세로 속도를 해당 값으로 설정</td></tr>
+<tr><td>doubleJumpBoost</td><td>45 px/s</td><td>더블 점프 때 바라보는 방향으로 더하는 가로 속도</td></tr>
+<tr><td>dashAcceleration / dashDuration</td><td>900 px/s² / 0.22 s</td><td>순간 고정 속도로 바꾸지 않고 가속한다.</td></tr>
+<tr><td>dashCooldown / tapWindow</td><td>0.45 s / 0.24 s</td><td>대시 재사용 / 같은 방향키 두 번 입력 판정</td></tr>
+<tr><td>windRight / windLeft / windUp</td><td>330 / 530 / 900 px/s²</td><td>오른쪽 / 왼쪽 / 위쪽 바람의 가속도 크기</td></tr>
+<tr><td>releaseHorizontal / releaseVertical</td><td>400 / 400 px/s</td><td>발사 완료 시 저장 방향으로 더하는 속도</td></tr>
+<tr><td>maxHorizontal / maxVertical</td><td>420 / 390 px/s</td><td>가로 / 세로 속도 절댓값 제한</td></tr>
+<tr><td>maxLaunchHorizontal / maxLaunchVertical</td><td>560 / 480 px/s</td><td>발사 후 착지까지의 속도 제한</td></tr><tr><td>launchHangTime / launchGravityScale</td><td>0.14초 / 0.55</td><td>발사 직후 중력 완화</td></tr><tr><td>releaseLift</td><td>110 px/s</td><td>좌우 발사 시 최소 상승 속도</td></tr><tr><td>captureDelay / releaseDelay</td><td>0.18 / 0.22 s</td><td>흡수 / 발사 준비 연출. 그동안 위치와 속도를 보존한다.</td></tr>
+<tr><td>coyoteTime / jumpBuffer</td><td>0.10 / 0.12 s</td><td>발판을 벗어난 직후 점프 허용 / 착지 직전 입력 기억</td></tr></table>
+<h2>3. 한 틱의 계산 순서</h2>
+<pre>① 흡수·발사 대기 중이면 타이머만 진행하고 이동은 정지
+② 점프 버퍼와 코요테 타임 판정, 점프 속도 적용
+③ 대시 입력 수락 및 가속 타이머 시작
+④ 방향키 가속 또는 감속
+⑤ 대시 가속 + 겹치는 바람 칸의 가속도 합산
+⑥ 중력 적용 → 가로·세로 속도 제한
+⑦ 속도 × dt 만큼 이동, X축과 Y축 충돌을 각각 해결
+⑧ 접지·낙사·가시·스테이지 출구 판정</pre>
+<h3>이동과 초과 속도</h3><p>보통의 이동 속도 범위에서는 현재 속도를 목표 <code>input × 100</code>으로 초당 850(지상) 또는 300(공중)만큼 접근시킨다. 이미 같은 방향으로 100을 넘었다면 일반 이동 속도로 즉시 덮어쓰지 않는다. 초당 24만큼만 감소시켜 대시와 바람으로 얻은 추진력이 도약에 남도록 한다. 반대 방향 입력은 해당 상태의 이동 가속도로 제동한다.</p>
+<pre>vx ← MoveTowards(vx, input × runSpeed, acceleration × dt)
+같은 방향으로 |vx| &gt; runSpeed이면 acceleration 대신 airDrag 사용
+무입력: vx ← MoveTowards(vx, 0, grounded ? groundDrag × dt : airDrag × dt)
+
+대시 중: vx ← vx + facing × dashAcceleration × dt
+바람 안: v ← v + Σ(windDirection × windAcceleration) × dt
+vy ← vy - gravityForState × dt
+capX ← 발사 후 착지 전 ? 560 : 420
+capY ← 발사 후 착지 전 ? 480 : 390
+vx ← clamp(vx, -capX, +capX)
+vy ← clamp(vy, -capY, +capY)
+position ← position + velocity × dt</pre>
+<p>대시 1회의 감속을 제외한 이론적 증가량은 <code>900 × 0.22 = 198 px/s</code>이다. 오른쪽 바람에 0.4초 머무르면 <code>330 × 0.4 = 132 px/s</code>가 추가된다. 실제 결과에는 입력, 감속, 충돌, 속도 제한이 함께 적용된다.</p>
+<h3>점프와 중력</h3><p>첫 점프는 <code>vy = 230</code>, 더블 점프는 <code>vy = 215</code>와 <code>vx += facing × 45</code>를 적용한다. 점프 횟수는 착지 때 초기화한다. 공중에서 세 번째 점프는 불가능하다. 바닥에서 걸어 떨어졌다면 코요테 시간이 끝난 뒤에는 공중 점프 한 번만 남는다.</p>
+<p>상승 중 Space를 놓으면 상승 중력에 1.7을 곱해 낮은 점프를 만든다. 바람 없는 첫 점프를 계속 누르면 이론적 상승 시간은 <code>230 / 650 ≈ 0.354초</code>, 최고 높이는 <code>230² / (2×650) ≈ 40.7 px</code>이다. 하강 중력이 다르므로 같은 높이로 돌아오는 총 시간은 약 0.663초이다. 고정 틱의 실제 결과는 이 연속식과 조금 다르다.</p>
+<h3>바람의 방향</h3><p>위로 부는 바람에서 상승 중 순가속도는 기본적으로 <code>900 − 650 = +250 px/s²</code>이다. Space를 놓고 올라가면 <code>900 − 1105 = −205</code>가 되므로, 높이 올라갈 때는 점프 키를 유지하는 편이 유리하다. 왼쪽 바람은 오른쪽 입력의 공중 가속도보다 세게 설정해 낮은 직진 경로 대신 위쪽 우회로를 읽도록 했다. 여러 바람 칸이 겹치면 가속도를 더한다.</p>
+<h2>4. 바람 병의 상태 전이</h2>
+<table><tr><th>조건</th><th>Enter 결과</th><th>완료 상태</th></tr><tr><td>병 미해금</td><td>동작 없음</td><td>그대로</td></tr><tr><td>빈 병 + 바람 칸 접촉</td><td>0.18초 흡수 준비, 이동 정지</td><td>해당 방향 저장, 바람 칸 소멸</td></tr><tr><td>빈 병 + 바람 없는 위치</td><td>동작 없음</td><td>빈 병</td></tr><tr><td>충전된 병 + 지상</td><td>점프 키와 위쪽 화살표 그림 안내</td><td>충전 유지</td></tr><tr><td>충전된 병 + 공중</td><td>0.22초 발사 준비, 몸을 낮추고 병을 내미는 준비 포즈</td><td>저장 방향으로 속도 추가, 병 비움</td></tr><tr><td>흡수 / 발사 대기 중</td><td>추가 입력 무시</td><td>현재 동작 완료</td></tr></table>
+<pre>오른쪽 발사: v ← v + (400, 0)
+왼쪽 발사:   v ← v + (-400, 0)
+위쪽 발사:   v ← v + (0, 400)
+좌우 발사: vy ← max(vy, 110)
+발사 후 0.14초: 중력 × 0.55
+이후 착지까지 발사 전용 속도 상한 560 / 480 적용
+착지하면 일반 상한 420 / 390으로 복귀</pre>
+<p>흡수는 지상과 공중 모두 가능하다. 발사 방향은 이동키나 시선이 아닌 저장된 바람 방향으로 고정한다. 발사 후에도 남은 더블 점프와 공중 대시는 사용할 수 있다. 흡수·발사는 점프나 대시 횟수를 회복시키지 않는다.</p>
+<p>동작 지연 동안 중력과 이동을 멈춰 공중 연계의 입력 여유를 준다. 이는 이번 데모에서 선택한 체감 규칙이다. 컵헤드 영상의 정확한 프레임을 측정한 값은 아니며, 요청하신 준비 동작 뒤 강한 발사가 나오는 감각을 0.18/0.22초 지연, 합성 효과음, 파티클과 화면 흔들림으로 구현했다.</p>
+<h2>5. 충돌, 실패와 화면 전환</h2><p>v0.4에서는 공터의 마지막 발판에 착지해야 컷씬 2가 시작된다. 공중에서 가로 좌표만 넘긴 경우에는 시작하지 않는다. 시작·종료·건너뛰기에서 바닥 기준 위치와 접지 상태를 복원하고, 컷씬 카메라는 주인공·병·공터 바닥을 함께 보여준다. 정상 9초 종료와 0/2/5/8초 건너뛰기, 이후 이동 재개를 실행본에서 확인했다.</p><p>이동 벡터를 한 번에 최대 4픽셀 단위로 나누고, 각 작은 이동에서 X와 Y축을 분리해 사각형 충돌을 계산한다. 지형 아래에 충돌하면 위쪽 속도를 0으로, 지형 위에 착지하면 아래쪽 속도를 0으로 만든다. 발판은 위에서만 밟는 일방향 발판이 아니라 모든 면이 막힌 지형이다.</p>
+<p>발 위치가 -100보다 아래이거나 가시에 닿으면 같은 스테이지 시작점에서 부활한다. 목숨 제한은 없으며 해당 스테이지의 흡수된 바람 칸도 복원한다. 병은 기본적으로 비우되, 7번의 첫 병 시연을 본 뒤에는 처음 흡수한 오른쪽 바람을 다시 지급한다. 사망 페이드는 0.32초다.</p>
+<p>빈 공간은 초반 75%, 후반 50%, 발판 폭은 75%로 압축했다. 카메라의 가로 가시 범위는 480에서 600으로 넓히고 플레이어 앞쪽을 더 보여준다. 카메라는 플레이어를 부드럽게 추적하고 지형이 높아지면 세로로도 이동한다. 출구를 통과하면 기존 화면과 새 화면을 0.85초 동안 수평으로 밀어 전환한다. 컷씬 중에는 입력을 잠그고 상하 레터박스를 사용한다. Space로 컷씬을 건너뛰어도 병 지급과 바람 소멸 등 완료 상태를 적용한다.</p>
+<h2>6. 스테이지 구성</h2><p>사용자 목록에서 중복된 ‘2번’은 하나의 스테이지 안에 대시와 오른쪽 바람의 첫 학습을 배치하는 것으로 정리했다. 모든 스테이지에는 키 모양과 움직이는 캐릭터 시범을 담은 그림 표지판을 두었고, 폭은 1035~1395로 기본 화면 약 1.7~2.3개 분량이다. 데모의 스테이지 선택에서는 모든 구간을 바로 열 수 있다.</p>
+<table><tr><th>번호</th><th>이름</th><th>폭(px)</th><th>핵심 학습</th></tr><tr><td>1</td><td>잠에서 깬 언덕</td><td>1035</td><td>기본 점프와 더블 점프</td></tr><tr><td>2</td><td>달려오는 순풍</td><td>1125</td><td>대시와 오른쪽 바람</td></tr><tr><td>3</td><td>바람 위의 두 걸음</td><td>1132.5</td><td>바람 속 더블 점프</td></tr><tr><td>4</td><td>하늘로 난 길</td><td>1042.5</td><td>상승 기류</td></tr><tr><td>5</td><td>맞바람의 샛길</td><td>1065</td><td>맞바람 우회</td></tr><tr><td>6</td><td>풍차 숲의 공터</td><td>1305</td><td>기류 연결, 공터의 병 컷씬</td></tr><tr><td>7</td><td>작은 병의 큰 바람</td><td>1145</td><td>자동 흡수 컷씬, 첫 공중 발사</td></tr><tr><td>8</td><td>바람 한 모금</td><td>1165</td><td>직접 흡수와 발사</td></tr><tr><td>9</td><td>순풍 배달부</td><td>1337.5</td><td>순풍 연속 이동</td></tr><tr><td>10</td><td>긴 숨의 다리</td><td>1350</td><td>대시를 더한 긴 발사</td></tr><tr><td>11</td><td>하늘을 담는 법</td><td>1242.5</td><td>상승 바람 저장과 수직 발사</td></tr><tr><td>12</td><td>찰나의 바람</td><td>1282.5</td><td>공중 흡수와 재발사</td></tr><tr><td>13</td><td>바람잡이</td><td>1395</td><td>올바른 방향의 바람 선택</td></tr></table>
+<h2>7. 구현 위치와 수정 방법</h2><table><tr><th>파일</th><th>담당</th></tr><tr><td>Assets/Resources/MovementTuning.json</td><td>디자이너용 수치. 수정 후 Play를 다시 시작하면 반영</td></tr><tr><td>Assets/Scripts/PlayerMotor.cs</td><td>가속도, 점프, 대시, 바람 병, 충돌</td></tr><tr><td>Assets/Scripts/WorldData.cs</td><td>13개 스테이지의 발판, 바람, 표지판 배치</td></tr><tr><td>Assets/Scripts/ChildArt.cs / HillArt.cs</td><td>생성한 PNG를 로드. Art/Child는 캐릭터, ArtV3는 언덕·나무·풍차·병·폭풍 자산</td></tr><tr><td>Assets/Scripts/WindcatcherGame.cs</td><td>메뉴, 카메라, 컷씬, HUD, 음악, 저장</td></tr><tr><td>Assets/Editor/DemoBuilder.cs</td><td>장면 생성, 핵심 검사, Windows 빌드</td></tr><tr><td>Assets/Editor/RouteVerification.cs</td><td>실제 컨트롤러를 이용한 스테이지 경로 탐색 검사</td></tr></table>
+<p>스테이지의 <code>P(x, top, width, height)</code>는 발판, <code>W(x, y, width, height, direction)</code>는 바람 칸, <code>S(x, y, text)</code>는 표지판이다. v0.4에서는 WorldAuthoring 아래에 스테이지별 Platform, Wind, Picture sign, Thorn, Spawn 오브젝트를 저장한다. Scene에서 위치·크기·방향·Lesson을 바꾼 뒤 Play하면 해당 배치를 읽는다. Windcatcher > Stage Editor에서 원하는 스테이지로 이동하거나 바로 플레이할 수 있다. PNG 아트는 Assets/Resources/Art에서 수정 가능하다. Unity .anim 클립과 Controller도 제공하며, 실제 게임의 프레임 선택은 HeroFrame 함수에서 관리한다. Game 화면은 직접 그리는 방식을 유지하므로 Scene의 미리보기는 배치 편집용이다.</p>
+<h2>8. 음악과 아트</h2><p>사용자가 제공한 The Windmill Song MP3를 <code>Resources/Windmill.mp3</code>로 포함했다. 음악 AudioSource는 한 번 생성하고 <code>loop = true</code>로 설정한다. 타이틀, 컷씬, 스테이지 이동과 부활에서 음악을 다시 시작하지 않는다. M으로 음소거, 일시정지 메뉴에서 음량 조절이 가능하다. 원본 파일 끝과 시작의 편집 상태는 그대로 유지했다.</p>
+<p>최신 디자인의 흰 단발·빨간 눈·베이지 망토·파란 스티치·갈색 부츠를 반영했다. 이미지 생성 도구로 이동 시트 16포즈와 병/컷씬 시트 16포즈를 제작하고, Unity에서 48×48로 정렬했다. 32개 원본 포즈를 13개 동작, 156개 재생 슬롯으로 배치했다. 슬롯에는 반복 프레임이 포함되므로 156개의 서로 다른 그림이라는 뜻은 아니다. 원본 시트와 게임용 32포즈 미리보기는 Art_v3 폴더에 있다.</p><p>환경은 독자적인 풍차와 나무가 가득한 언덕, 초록 잔디와 흙 절벽, 나무 표지판으로 다시 제작했다. Upbrella의 달·석재·덩굴 배경 구성은 사용하지 않는다. 컷씬과 조작 설명은 몸짓·표정·키 모양·동작 시범만 사용하며 메뉴 글자와 스테이지 번호는 유지한다.</p>
+<h2>9. 검증과 다음 튜닝</h2><p>동일 조건(vx=200, vy=80, 발판보다 50px 높은 곳, 점프 키 유지, 추가 점프 없음)의 실제 컨트롤러 비교에서 수평 이동 거리는 초기 버전 200.2px, 과도했던 v0.3 649.8px, 조정한 v0.4 340.8px였다. 모든 상황에서의 고정 배율은 아니며 시작 속도·높이·입력에 따라 달라진다. 발사 후 착지도 함께 확인했다.</p><p>핵심 검사에는 기본 이동 속도, 대시의 추가 이동 거리, 두 번의 점프 제한, 흡수 시 바람 소멸, 지상 발사 차단, 공중 발사 속도, 부활 시 복구, 빠른 낙하의 착지 충돌을 포함한다. 스테이지 경로 검사는 동일한 120Hz 컨트롤러에 입력 조합을 넣어 각 발판까지 도달하는 경로를 찾는다. 이는 사람의 조작 난이도나 모든 우회 경로를 보증하지 않는다.</p>
+<p class="note">첫 플레이테스트에서는 ① 긴 구덩이의 실패 원인을 읽을 수 있는지 ② 더블 점프와 발사 타이밍을 구별하는지 ③ 0.18초 흡수 정지가 편안한지 ④ 12·13번에서 바람 방향을 식별하는지를 우선 확인한다. 수치를 바꿀 때에는 스테이지 통과 검사도 함께 다시 실행한다.</p>
+<small>기준 자료: 사용자가 첨부한 바람잡이.pptx 2~8쪽 및 무대사·그림 안내 요청과 v0.4 아트 교체·발사 강화·7~8번 삭제 요청, 스테이지 요청, 캐릭터·배경 스크린샷 및 음악 파일. Celeste와 Cuphead는 사용자가 지정한 감각 레퍼런스이며 영상을 직접 재생해 프레임 수치를 측정하지 않았다.</small></main></html>
